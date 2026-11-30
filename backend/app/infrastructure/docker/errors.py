@@ -24,6 +24,23 @@ class DockerContainerStartError(DockerOperationError):
         super().__init__(message)
 
 
+class DockerContainerStopError(DockerOperationError):
+    def __init__(self, message: str = "Unable to stop Docker container") -> None:
+        super().__init__(message)
+
+
+class DockerContainerRestartError(DockerOperationError):
+    def __init__(self, message: str = "Unable to restart Docker container") -> None:
+        super().__init__(message)
+
+
+class DockerContainerStatusError(DockerOperationError):
+    def __init__(
+        self, message: str = "Unable to retrieve Docker container status"
+    ) -> None:
+        super().__init__(message)
+
+
 class DockerImagePullError(DockerOperationError):
     def __init__(self, message: str = "Unable to pull Docker image") -> None:
         super().__init__(message)

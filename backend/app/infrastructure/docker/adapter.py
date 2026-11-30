@@ -7,7 +7,10 @@ from docker.errors import DockerException
 from app.infrastructure.docker.errors import (
     DockerConnectionError,
     DockerContainerCreationError,
+    DockerContainerRestartError,
     DockerContainerStartError,
+    DockerContainerStatusError,
+    DockerContainerStopError,
     DockerImagePullError,
     DockerNetworkError,
 )
@@ -97,6 +100,26 @@ class DockerAdapter:
             self._client.containers.get(container_id).start()
         except (DockerException, OSError) as exc:
             raise DockerContainerStartError() from exc
+
+    def stop_container(self, container_id: str) -> None:
+        try:
+            self._client.containers.get(container_id).stop()
+        except (DockerException, OSError) as exc:
+            raise DockerContainerStopError() from exc
+
+    def restart_container(self, container_id: str) -> None:
+        try:
+            self._client.containers.get(container_id).restart()
+        except (DockerException, OSError) as exc:
+            raise DockerContainerRestartError() from exc
+
+    def get_container_status(self, container_id: str) -> str:
+        try:
+            container = self._client.containers.get(container_id)
+            container.reload()
+            return str(container.status)
+        except (DockerException, OSError) as exc:
+            raise DockerContainerStatusError() from exc
 
     def cleanup_container(self, container_id: str) -> None:
         try:
