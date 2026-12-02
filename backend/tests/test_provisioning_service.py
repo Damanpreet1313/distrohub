@@ -1,9 +1,12 @@
 import re
+from collections.abc import Callable
 from unittest.mock import Mock
+from uuid import UUID, uuid4
 
 import pytest
 
 from app.domain.distributions import UnknownDistributionError, get_distribution
+from app.infrastructure.database.models import Environment
 from app.infrastructure.docker.adapter import DockerAdapter
 from app.infrastructure.docker.errors import (
     DockerContainerCreationError,
@@ -15,6 +18,7 @@ from app.infrastructure.docker.models import ContainerSecurityConfig
 from app.services.provisioning import (
     ContainerCreationError,
     ContainerStartupError,
+    EnvironmentPersistenceError,
     ImagePullError,
     ProvisionedContainer,
     ProvisioningService,
@@ -27,9 +31,35 @@ SUPPORTED_DISTRIBUTIONS = [
 ]
 
 
-def build_service(docker: Mock) -> ProvisioningService:
+class FakeEnvironmentRepository:
+    def __init__(self) -> None:
+        self.environments: list[Environment] = []
+
+    def create(self, environment: Environment) -> Environment:
+        environment.id = uuid4()
+        self.environments.append(environment)
+        return environment
+
+
+class FakeUnitOfWork:
+    def __init__(self, repository: FakeEnvironmentRepository | None = None) -> None:
+        self.environments = repository or FakeEnvironmentRepository()
+
+    def __enter__(self) -> "FakeUnitOfWork":
+        return self
+
+    def __exit__(self, exc_type: object, exc_value: object, traceback: object) -> bool:
+        return False
+
+
+def build_service(
+    docker: Mock,
+    unit_of_work_factory: Callable[[], FakeUnitOfWork] | None = None,
+) -> ProvisioningService:
+    factory = unit_of_work_factory or (lambda: FakeUnitOfWork())
     return ProvisioningService(
         docker,
+        factory,
         name_factory=lambda identifier: f"distrohub-{identifier}-fixed",
     )
 
@@ -45,7 +75,8 @@ def test_provisions_supported_distribution(
     identifier: str, image_reference: str
 ) -> None:
     docker = build_docker_mock()
-    service = build_service(docker)
+    repository = FakeEnvironmentRepository()
+    service = build_service(docker, lambda: FakeUnitOfWork(repository))
 
     result = service.provision(identifier)
 
@@ -57,7 +88,9 @@ def test_provisions_supported_distribution(
         name=name,
         network_name=network_name,
         distribution=get_distribution(identifier),
+        environment_id=result.environment_id,
     )
+    assert isinstance(result.environment_id, UUID)
     docker.pull_image.assert_called_once_with(image_reference)
     docker.ensure_network.assert_called_once_with(network_name)
     docker.start_container.assert_called_once_with("container-id")
@@ -71,6 +104,16 @@ def test_provisions_supported_distribution(
         "distrohub.managed": "true",
         "distrohub.distribution": identifier,
     }
+
+    assert len(repository.environments) == 1
+    environment = repository.environments[0]
+    assert environment.id == result.environment_id
+    assert environment.container_id == "container-id"
+    assert environment.container_name == name
+    assert environment.distribution == identifier
+    assert environment.image_reference == image_reference
+    assert environment.network_name == network_name
+    assert environment.status == "running"
 
 
 @pytest.mark.parametrize(
@@ -190,6 +233,87 @@ def test_startup_cleanup_failure_does_not_mask_original_error() -> None:
     assert str(exc_info.value.__cause__) == "original startup failure"
 
 
+def test_persistence_failure_cleans_up_container_and_network() -> None:
+    docker = build_docker_mock()
+    persistence_error = RuntimeError("internal database details")
+    repository = Mock()
+    repository.create.side_effect = persistence_error
+    unit_of_work = FakeUnitOfWork()
+    unit_of_work.environments = repository
+    service = build_service(docker, lambda: unit_of_work)
+
+    with pytest.raises(EnvironmentPersistenceError) as exc_info:
+        service.provision("ubuntu")
+
+    assert str(exc_info.value) == "Unable to persist environment"
+    assert "internal database details" not in str(exc_info.value)
+    assert exc_info.value.__cause__ is persistence_error
+    docker.cleanup_container.assert_called_once_with("container-id")
+    docker.cleanup_network.assert_called_once_with("distrohub-ubuntu-fixed-net")
+
+
+def test_persistence_cleanup_failure_does_not_mask_original_error() -> None:
+    docker = build_docker_mock()
+    persistence_error = RuntimeError("original persistence failure")
+    repository = Mock()
+    repository.create.side_effect = persistence_error
+    unit_of_work = FakeUnitOfWork()
+    unit_of_work.environments = repository
+    docker.cleanup_container.side_effect = RuntimeError("container cleanup failure")
+    docker.cleanup_network.side_effect = RuntimeError("network cleanup failure")
+    service = build_service(docker, lambda: unit_of_work)
+
+    with pytest.raises(EnvironmentPersistenceError) as exc_info:
+        service.provision("ubuntu")
+
+    assert str(exc_info.value) == "Unable to persist environment"
+    assert exc_info.value.__cause__ is persistence_error
+    docker.cleanup_container.assert_called_once_with("container-id")
+    docker.cleanup_network.assert_called_once_with("distrohub-ubuntu-fixed-net")
+
+
+def test_commit_failure_cleans_up_and_preserves_original_error() -> None:
+    docker = build_docker_mock()
+    commit_error = RuntimeError("original commit failure")
+
+    class CommitFailingUnitOfWork(FakeUnitOfWork):
+        def __exit__(
+            self,
+            exc_type: object,
+            exc_value: object,
+            traceback: object,
+        ) -> bool:
+            raise commit_error
+
+    service = build_service(docker, CommitFailingUnitOfWork)
+
+    with pytest.raises(EnvironmentPersistenceError) as exc_info:
+        service.provision("ubuntu")
+
+    assert exc_info.value.__cause__ is commit_error
+    docker.cleanup_container.assert_called_once_with("container-id")
+    docker.cleanup_network.assert_called_once_with("distrohub-ubuntu-fixed-net")
+
+
+def test_uses_fresh_unit_of_work_for_each_provisioning_operation() -> None:
+    docker = build_docker_mock()
+    first_repository = FakeEnvironmentRepository()
+    second_repository = FakeEnvironmentRepository()
+    unit_of_works = [
+        FakeUnitOfWork(first_repository),
+        FakeUnitOfWork(second_repository),
+    ]
+    unit_of_work_factory = Mock(side_effect=unit_of_works)
+    service = build_service(docker, unit_of_work_factory)
+
+    first = service.provision("ubuntu")
+    second = service.provision("debian")
+
+    assert unit_of_work_factory.call_count == 2
+    assert first_repository.environments[0].id == first.environment_id
+    assert second_repository.environments[0].id == second.environment_id
+
+
 def test_applies_restrictive_container_security_configuration() -> None:
     docker = build_docker_mock()
     service = build_service(docker)
@@ -226,7 +350,7 @@ def test_applies_cpu_memory_and_pid_limits() -> None:
 
 def test_generates_container_name_on_backend() -> None:
     docker = build_docker_mock()
-    service = ProvisioningService(docker)
+    service = ProvisioningService(docker, lambda: FakeUnitOfWork())
 
     result = service.provision("debian")
 
@@ -247,5 +371,7 @@ def test_returns_successful_provisioning_result() -> None:
         name="distrohub-alpine-fixed",
         network_name="distrohub-alpine-fixed-net",
         distribution=get_distribution("alpine"),
+        environment_id=result.environment_id,
         status="running",
     )
+    assert isinstance(result.environment_id, UUID)

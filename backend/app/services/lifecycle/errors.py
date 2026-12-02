@@ -20,3 +20,13 @@ class ContainerRestartError(ContainerLifecycleError):
 class ContainerStatusError(ContainerLifecycleError):
     def __init__(self, message: str = "Unable to retrieve container status") -> None:
         super().__init__(message)
+
+
+class EnvironmentNotFoundError(ContainerLifecycleError):
+    def __init__(self, message: str = "Environment not found") -> None:
+        super().__init__(message)
+
+
+class EnvironmentPersistenceError(ContainerLifecycleError):
+    def __init__(self, message: str = "Unable to persist environment") -> None:
+        super().__init__(message)

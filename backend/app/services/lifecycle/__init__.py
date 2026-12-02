@@ -4,6 +4,8 @@ from app.services.lifecycle.errors import (
     ContainerStartError,
     ContainerStatusError,
     ContainerStopError,
+    EnvironmentNotFoundError,
+    EnvironmentPersistenceError,
 )
 from app.services.lifecycle.service import ContainerLifecycleService
 
@@ -14,4 +16,6 @@ __all__ = [
     "ContainerStartError",
     "ContainerStatusError",
     "ContainerStopError",
+    "EnvironmentNotFoundError",
+    "EnvironmentPersistenceError",
 ]

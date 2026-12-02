@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     environment: Literal["development", "testing", "production"] = "development"
     debug: bool = False
     docker_host: str | None = None
+    database_url: str | None = None
 
 
 @lru_cache

@@ -15,3 +15,8 @@ class ContainerCreationError(ProvisioningError):
 class ContainerStartupError(ProvisioningError):
     def __init__(self, message: str = "Unable to start container") -> None:
         super().__init__(message)
+
+
+class EnvironmentPersistenceError(ProvisioningError):
+    def __init__(self, message: str = "Unable to persist environment") -> None:
+        super().__init__(message)

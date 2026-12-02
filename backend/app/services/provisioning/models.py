@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from uuid import UUID
 
 from app.domain.distributions import Distribution
 
@@ -9,4 +10,5 @@ class ProvisionedContainer:
     name: str
     network_name: str
     distribution: Distribution
+    environment_id: UUID
     status: str = "running"
